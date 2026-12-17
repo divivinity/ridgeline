@@ -90,6 +90,20 @@ stands for, so the last row and column can reach up to one partial cell past
 the terrain edge. *Coverage PNG* is different: it is a capture of the map as
 you see it, with overlays and legend, and carries no placement.
 
+Each of those files also carries the live scenario context at export time:
+propagation mode, receiver criteria, and the source list (Emitter N / Jammer N,
+as in the Sources panel). CSV writes this as `# ` comment lines above the
+header. GeoTIFF stores a human ImageDescription plus GDAL keys
+`RIDGELINE_MODE`, `RIDGELINE_SENSITIVITY_DBM`, `RIDGELINE_REQUIRED_SINR_DB`,
+`RIDGELINE_FADE_MARGIN_TARGET_DB`, and `RIDGELINE_SOURCE_COUNT`. PNG stores
+the same paragraph as tEXt `Software` / `Description`. Measured antenna
+pattern samples are not embedded; only a pattern filename, when present.
+
+*File ▸ Export ▸ Planning Report* writes a self-contained HTML document with
+those tables plus in-service / out-of-service counts and the min/max desired
+signal. It is meant to print from a browser. It does not embed the map image;
+export Coverage PNG for that.
+
 ## Antenna patterns
 
 The analytic antenna model supports gain, azimuth, downtilt, horizontal and

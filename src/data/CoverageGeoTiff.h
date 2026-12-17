@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "ExportMetadata.h"
 #include "sim/TerrainModel.h"
 #include "sim/Types.h"
 
@@ -32,8 +33,9 @@ const char* unit(Metric metric);
 // a raster with no placement is not a GIS export.
 bool canEncode(const FieldGrid& grid, const TerrainModel& terrain);
 
-// Empty when canEncode is false.
+// Empty when canEncode is false. Empty metadata keeps the metric tags #20 wrote.
 std::vector<std::uint8_t> encode(const FieldGrid& grid, const TerrainModel& terrain,
-                                 Metric metric = Metric::DesiredSignal);
+                                 Metric metric = Metric::DesiredSignal,
+                                 const ExportMetadata& metadata = {});
 
 } // namespace CoverageGeoTiff

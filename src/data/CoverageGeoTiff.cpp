@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <sstream>
 #include <string>
 
 namespace {
@@ -64,6 +65,37 @@ Tag asciiTag(std::uint16_t id, const std::string& text) {
     return tag;
 }
 
+std::string xmlEscape(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    for (const char c : text) {
+        switch (c) {
+        case '&': out += "&amp;"; break;
+        case '<': out += "&lt;"; break;
+        case '>': out += "&gt;"; break;
+        case '"': out += "&quot;"; break;
+        default: out += c; break;
+        }
+    }
+    return out;
+}
+
+std::string gdalMetadataXml(const char* bandDescription, const char* bandUnit,
+                              const ExportMetadata& metadata) {
+    std::ostringstream xml;
+    xml << "<GDALMetadata>"
+           "<Item name=\"DESCRIPTION\" sample=\"0\" role=\"description\">"
+        << xmlEscape(bandDescription) << "</Item>"
+           "<Item name=\"UNITTYPE\" sample=\"0\" role=\"unittype\">"
+        << xmlEscape(bandUnit) << "</Item>";
+    for (const auto& item : metadata.gdalItems()) {
+        xml << "<Item name=\"" << xmlEscape(item.first) << "\">"
+            << xmlEscape(item.second) << "</Item>";
+    }
+    xml << "</GDALMetadata>";
+    return xml.str();
+}
+
 } // namespace
 
 namespace CoverageGeoTiff {
@@ -96,7 +128,7 @@ bool canEncode(const FieldGrid& grid, const TerrainModel& terrain) {
 }
 
 std::vector<std::uint8_t> encode(const FieldGrid& grid, const TerrainModel& terrain,
-                                 Metric metric) {
+                                 Metric metric, const ExportMetadata& metadata) {
     if (!canEncode(grid, terrain)) return {};
     // A metric vector shorter than the grid reads as no data rather than past
     // its end.
@@ -167,6 +199,10 @@ std::vector<std::uint8_t> encode(const FieldGrid& grid, const TerrainModel& terr
         shortTag(258, {32}),                           // BitsPerSample
         shortTag(259, {1}),                            // Compression: none
         shortTag(262, {1}),                            // Photometric: BlackIsZero
+    };
+    if (!metadata.empty())
+        tags.push_back(asciiTag(270, metadata.humanDescription())); // ImageDescription
+    tags.insert(tags.end(), {
         longTag(273, 8),                               // StripOffsets
         shortTag(277, {1}),                            // SamplesPerPixel
         longTag(278, height),                          // RowsPerStrip
@@ -178,13 +214,9 @@ std::vector<std::uint8_t> encode(const FieldGrid& grid, const TerrainModel& terr
         doubleTag(33922, {0.0, 0.0, 0.0, westLon, northLat, 0.0}),  // ModelTiepoint
         shortTag(34735, geoKeys),                      // GeoKeyDirectory
         asciiTag(kTagGdalMetadata,
-                 std::string("<GDALMetadata>"
-                             "<Item name=\"DESCRIPTION\" sample=\"0\" role=\"description\">") +
-                     description(metric) + "</Item>"
-                     "<Item name=\"UNITTYPE\" sample=\"0\" role=\"unittype\">" +
-                     unit(metric) + "</Item></GDALMetadata>"),
+                 gdalMetadataXml(description(metric), unit(metric), metadata)),
         asciiTag(kTagGdalNoData, "nan"),
-    };
+    });
 
     if (out.size() % 2) out.push_back(0);
     const std::uint32_t directory = static_cast<std::uint32_t>(out.size());

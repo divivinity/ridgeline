@@ -1,5 +1,6 @@
 #include "Exporter.h"
 #include "CoverageGeoTiff.h"
+#include "ExportReport.h"
 #include <QImage>
 #include <QString>
 #include <QSaveFile>
@@ -24,12 +25,19 @@ static void colormapRgb(float t, uint8_t& r, uint8_t& g, uint8_t& b) {
     }
 }
 
-bool Exporter::savePng(const QImage& image, const std::string& path) {
+bool Exporter::savePng(const QImage& image, const std::string& path,
+                       const ExportMetadata& metadata) {
     if (image.isNull()) return false;
+    QImage stamped = image;
+    if (!metadata.empty()) {
+        stamped.setText(QStringLiteral("Software"), QStringLiteral("Ridgeline"));
+        stamped.setText(QStringLiteral("Description"),
+                        QString::fromStdString(metadata.humanDescription()));
+    }
     QSaveFile output(QString::fromStdString(path));
     output.setDirectWriteFallback(false);
     if (!output.open(QIODevice::WriteOnly)) return false;
-    if (!image.save(&output, "PNG")) return false;
+    if (!stamped.save(&output, "PNG")) return false;
     return output.commit();
 }
 
@@ -62,8 +70,10 @@ bool Exporter::exportPng(const FieldGrid& grid, const std::string& path) {
 }
 
 bool Exporter::exportGeoTiff(const FieldGrid& grid, const TerrainModel& terrain,
-                             const std::string& path, CoverageGeoTiff::Metric metric) {
-    const std::vector<std::uint8_t> bytes = CoverageGeoTiff::encode(grid, terrain, metric);
+                             const std::string& path, CoverageGeoTiff::Metric metric,
+                             const ExportMetadata& metadata) {
+    const std::vector<std::uint8_t> bytes =
+        CoverageGeoTiff::encode(grid, terrain, metric, metadata);
     if (bytes.empty()) return false;
     QSaveFile output(QString::fromStdString(path));
     output.setDirectWriteFallback(false);
@@ -88,7 +98,8 @@ void writeMetric(std::ostream& out, const std::vector<float>& values,
 } // namespace
 
 bool Exporter::exportCsv(const FieldGrid& grid, const TerrainModel& terrain,
-                         const std::string& path) {
+                         const std::string& path,
+                         const ExportMetadata& metadata) {
     if (!grid.valid()) return false;
     QSaveFile output(QString::fromStdString(path));
     output.setDirectWriteFallback(false);
@@ -104,6 +115,10 @@ bool Exporter::exportCsv(const FieldGrid& grid, const TerrainModel& terrain,
         return ok;
     };
 
+    for (const std::string& comment : metadata.csvCommentLines()) {
+        f << comment << '\n';
+        if (!flushRow()) return false;
+    }
     if (terrain.hasGeoReference())
         f << "x_m,z_m,latitude,longitude,terrain_elevation_m,";
     else
@@ -134,5 +149,18 @@ bool Exporter::exportCsv(const FieldGrid& grid, const TerrainModel& terrain,
         }
         if (!flushRow()) return false;
     }
+    return output.commit();
+}
+
+bool Exporter::exportReport(const FieldGrid& grid, const TerrainModel& terrain,
+                            const ExportMetadata& metadata,
+                            const std::string& path) {
+    if (!grid.valid()) return false;
+    const std::string body = ExportReport::html(metadata, grid, terrain);
+    QSaveFile output(QString::fromStdString(path));
+    output.setDirectWriteFallback(false);
+    if (!output.open(QIODevice::WriteOnly)) return false;
+    const auto size = static_cast<qint64>(body.size());
+    if (output.write(body.data(), size) != size) return false;
     return output.commit();
 }
