@@ -16,6 +16,7 @@
 #include "sim/SolveSignature.h"
 #include "data/MeasurementIO.h"
 #include "data/Exporter.h"
+#include "data/ExportMetadata.h"
 #include "data/CoverageGeoTiff.h"
 #include "data/AntennaLibrary.h"
 #include "LocationDialog.h"
@@ -148,6 +149,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         const CoverageGeoTiff::Metric chosen = metric;
         connect(action, &QAction::triggered, this, [this, chosen] { onExportGeoTiff(chosen); });
     }
+    QAction* exportReportAct = exportMenu->addAction("Planning &Report…");
+    exportReportAct->setObjectName("ExportReportAction");
+    connect(exportReportAct, &QAction::triggered, this, &MainWindow::onExportReport);
 
     QMenu* editMenu = menuBar()->addMenu("&Edit");
     QAction* undoAction = m_undoStack->createUndoAction(this, "&Undo");
@@ -2844,7 +2848,8 @@ void MainWindow::onExportPng() {
     // showing the canopy as it was before the last edit.
     if (m_vegetationWashTimer && m_vegetationWashTimer->isActive()) flushVegetationWash();
     const QPixmap map = m_viewport->grab();
-    if (Exporter::savePng(map.toImage(), path.toStdString()))
+    const ExportMetadata meta = ExportMetadata::fromEngine(m_engine);
+    if (Exporter::savePng(map.toImage(), path.toStdString(), meta))
         m_statusLabel->setText("  Map PNG exported with current view and overlays");
     else QMessageBox::critical(this, "Export failed", "Could not write PNG file.");
 }
@@ -2857,7 +2862,9 @@ void MainWindow::onExportCsv() {
     const QString path = QFileDialog::getSaveFileName(
         this, "Export Coverage CSV", {}, "CSV file (*.csv);;All files (*)");
     if (path.isEmpty()) return;
-    if (Exporter::exportCsv(m_engine.fieldGrid(), m_engine.terrain(), path.toStdString()))
+    const ExportMetadata meta = ExportMetadata::fromEngine(m_engine);
+    if (Exporter::exportCsv(m_engine.fieldGrid(), m_engine.terrain(),
+                            path.toStdString(), meta))
         m_statusLabel->setText("  RF metrics CSV exported");
     else QMessageBox::critical(this, "Export failed", "Could not write CSV file.");
 }
@@ -2878,13 +2885,29 @@ void MainWindow::onExportGeoTiff(CoverageGeoTiff::Metric metric) {
         this, QString("Export %1 GeoTIFF").arg(what), {},
         "GeoTIFF (*.tif *.tiff);;All files (*)");
     if (path.isEmpty()) return;
+    const ExportMetadata meta = ExportMetadata::fromEngine(m_engine);
     if (Exporter::exportGeoTiff(m_engine.fieldGrid(), m_engine.terrain(),
-                                path.toStdString(), metric)) {
+                                path.toStdString(), metric, meta)) {
         const QString unit = QString::fromUtf8(CoverageGeoTiff::unit(metric));
         m_statusLabel->setText(QString("  %1 GeoTIFF exported (WGS 84%2)")
             .arg(what, unit.isEmpty() ? QString{} : QString(", %1").arg(unit)));
     }
     else QMessageBox::critical(this, "Export failed", "Could not write GeoTIFF file.");
+}
+
+void MainWindow::onExportReport() {
+    if (!m_engine.fieldGrid().valid()) {
+        QMessageBox::information(this, "No data", "Run Solve first to generate a coverage field.");
+        return;
+    }
+    const QString path = QFileDialog::getSaveFileName(
+        this, "Export Planning Report", {}, "HTML (*.html *.htm);;All files (*)");
+    if (path.isEmpty()) return;
+    const ExportMetadata meta = ExportMetadata::fromEngine(m_engine);
+    if (Exporter::exportReport(m_engine.fieldGrid(), m_engine.terrain(),
+                               meta, path.toStdString()))
+        m_statusLabel->setText("  Planning report exported");
+    else QMessageBox::critical(this, "Export failed", "Could not write HTML report.");
 }
 
 void MainWindow::applyTheme() {

@@ -1762,7 +1762,17 @@ void testExportsThroughApplicationDialogs() {
     const QString csvText = QString::fromUtf8(csv.readAll());
     csv.close();
     const qint64 csvSize = QFileInfo(csvPath).size();
-    const QStringList rows = csvText.split('\n', Qt::SkipEmptyParts);
+    QStringList comments;
+    QStringList rows;
+    for (const QString& line : csvText.split('\n', Qt::SkipEmptyParts)) {
+        if (line.startsWith('#')) comments.append(line);
+        else rows.append(line);
+    }
+    // The export fixture selects Quick preview before solving, so the preamble
+    // names that mode. Data rows start after the comments.
+    check(!comments.isEmpty() && comments.first() == "# Ridgeline coverage export" &&
+              comments.contains("# mode: Quick preview"),
+          "exported CSV stamps the live scenario above the table");
     check(rows.size() >= 2, "exported CSV has a header and at least one data row");
 
     const QStringList header = rows.value(0).split(',');

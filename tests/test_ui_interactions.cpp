@@ -20,6 +20,8 @@
 #include "sim/ScenarioComparison.h"
 #include "sim/MeasurementCalibration.h"
 #include "data/Exporter.h"
+#include "data/ExportMetadata.h"
+#include "data/ExportReport.h"
 #include "data/RasterTiff.h"
 #include "data/CoverageGeoTiff.h"
 #include "RuntimePaths.h"
@@ -57,6 +59,9 @@
 #include <locale>
 #include <iostream>
 #include <limits>
+#include <stdexcept>
+#include <string>
+#include <vector>
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -947,6 +952,252 @@ void testCsvUsesClampedEdgeCellCenter() {
     CHECK(heatmap.pixelColor(1, 1).alpha() == 0);
 }
 
+ExportMetadata sampleExportMetadata(const TerrainModel& terrain) {
+    Antenna emitter;
+    emitter.frequencyMHz = 150.0f;
+    emitter.powerW = 50.0f;
+    emitter.gainDbi = 3.0f;
+    emitter.antennaType = "omni <test>";
+    emitter.hasGeoPosition = true;
+    emitter.latitudeDeg = 35.5951;
+    emitter.longitudeDeg = -82.5515;
+    emitter.heightAglM = 10.0f;
+    Antenna jammer = emitter;
+    jammer.isJammer = true;
+    jammer.frequencyMHz = 150.0f;
+    jammer.powerW = 10.0f;
+    jammer.latitudeDeg = 35.6000;
+    jammer.longitudeDeg = -82.5400;
+    Antenna jammer2 = jammer;
+    jammer2.longitudeDeg = -82.5300;
+    CoverageCalibrationSettings calibration;
+    return ExportMetadata::capture(SimEngine::Mode::Engineering,
+                                   ReceiverSettings{},
+                                   {emitter, jammer, jammer2},
+                                   terrain, calibration);
+}
+
+void testExportMetadataAndReport() {
+    CHECK(ExportMetadata::labelForMode(SimEngine::Mode::Preview) == "Quick preview");
+    CHECK(ExportMetadata::labelForMode(SimEngine::Mode::Planner) == "Balanced");
+    CHECK(ExportMetadata::labelForMode(SimEngine::Mode::Engineering) ==
+          "High accuracy · ITM");
+
+    FieldGrid grid;
+    TerrainModel terrain;
+    geoTiffFixture(grid, terrain);
+    grid.service = {1, 0, 1, 0, 0, 1};
+    const ExportMetadata meta = sampleExportMetadata(terrain);
+    CHECK(!meta.empty());
+    CHECK(meta.modeLabel == "High accuracy · ITM");
+    CHECK(meta.sources.size() == 3);
+    CHECK(meta.sources[0].label == "Emitter 1" && !meta.sources[0].jammer);
+    CHECK(meta.sources[1].label == "Jammer 1" && meta.sources[1].jammer);
+    CHECK(meta.sources[2].label == "Jammer 2" && meta.sources[2].jammer);
+
+    const auto comments = meta.csvCommentLines();
+    CHECK(!comments.empty() && comments.front() == "# Ridgeline coverage export");
+    CHECK(comments.size() >= 10);
+    CHECK(comments[1] == "# mode: High accuracy · ITM");
+    CHECK(comments[2] == "# receiver_height_agl_m: 1.5");
+    CHECK(comments[3] == "# sensitivity_dbm: -100");
+    bool sawEmitter = false, sawJammer2 = false;
+    for (const auto& line : comments) {
+        if (line.find("# source: Emitter 1,emitter,150 MHz,50 W,3.0 dBi,omni <test>,10.0 m AGL,")
+            == 0)
+            sawEmitter = true;
+        if (line.find("# source: Jammer 2,jammer,") == 0) sawJammer2 = true;
+    }
+    CHECK(sawEmitter && sawJammer2);
+
+    QTemporaryDir directory;
+    CHECK(directory.isValid());
+    const QString csvPath = directory.filePath(QStringLiteral("coverage.csv"));
+    CHECK(Exporter::exportCsv(grid, terrain, csvPath.toStdString(), meta));
+    QFile csv(csvPath);
+    CHECK(csv.open(QIODevice::ReadOnly));
+    const QByteArray csvBytes = csv.readAll();
+    csv.close();
+    const QString csvText = QString::fromUtf8(csvBytes);
+    CHECK(csvText.startsWith("# Ridgeline coverage export\n"));
+    CHECK(csvText.contains("x_m,z_m,latitude,longitude,terrain_elevation_m,desired_dbm,"));
+    CHECK(csvText.contains("# mode: High accuracy · ITM\n"));
+
+    const QString tifPath = directory.filePath(QStringLiteral("coverage.tif"));
+    CHECK(Exporter::exportGeoTiff(grid, terrain, tifPath.toStdString(),
+                                  CoverageGeoTiff::Metric::DesiredSignal, meta));
+    QFile tif(tifPath);
+    CHECK(tif.open(QIODevice::ReadOnly));
+    const QByteArray tifBytes = tif.readAll();
+    tif.close();
+    const std::string tifBlob(tifBytes.begin(), tifBytes.end());
+    CHECK(tifBlob.find("RIDGELINE_MODE") != std::string::npos);
+    CHECK(tifBlob.find("High accuracy") != std::string::npos);
+    CHECK(tifBlob.find("Desired signal") != std::string::npos);
+    RasterTiff raster;
+    try {
+        raster = RasterTiff::decode(
+            std::vector<std::uint8_t>(tifBytes.begin(), tifBytes.end()));
+    } catch (const std::exception& e) {
+        std::cerr << "GeoTIFF with metadata did not decode: " << e.what() << '\n';
+        CHECK(false);
+        return;
+    }
+    CHECK(raster.width == 3 && raster.height == 2);
+    CHECK_NEAR(raster.at(0, 0), -85.0, 1e-6);
+
+    QImage original(4, 3, QImage::Format_ARGB32);
+    original.fill(QColor(12, 34, 56, 200));
+    const QString pngPath = directory.filePath(QStringLiteral("coverage.png"));
+    CHECK(Exporter::savePng(original, pngPath.toStdString(), meta));
+    QImage loaded(pngPath);
+    CHECK(loaded.pixelColor(1, 1) == QColor(12, 34, 56, 200));
+    CHECK(loaded.text("Software") == "Ridgeline");
+    CHECK(loaded.text("Description") == QString::fromStdString(meta.humanDescription()));
+    CHECK(Exporter::savePng(original, pngPath.toStdString()));
+    QImage plain(pngPath);
+    CHECK(plain.pixelColor(1, 1) == QColor(12, 34, 56, 200));
+    CHECK(plain.text("Description").isEmpty());
+
+    const std::string report = ExportReport::html(meta, grid, terrain);
+    CHECK(report.find("<!DOCTYPE html>") != std::string::npos);
+    CHECK(report.find("High accuracy · ITM") != std::string::npos);
+    CHECK(report.find("omni &lt;test&gt;") != std::string::npos);
+    CHECK(report.find("omni <test>") == std::string::npos);
+    CHECK(report.find("Emitter 1") != std::string::npos);
+    CHECK(report.find("Jammer 2") != std::string::npos);
+    CHECK(report.find("-100") != std::string::npos);
+    CHECK(report.find("3 of 6 cells") != std::string::npos);
+    const QString htmlPath = directory.filePath(QStringLiteral("report.html"));
+    CHECK(Exporter::exportReport(grid, terrain, meta, htmlPath.toStdString()));
+    CHECK(!Exporter::exportReport(FieldGrid{}, terrain, meta, htmlPath.toStdString()));
+    QFile htmlFile(htmlPath);
+    CHECK(htmlFile.open(QIODevice::ReadOnly));
+    CHECK(htmlFile.readAll().contains("Ridgeline planning report"));
+    htmlFile.close();
+    CHECK(!Exporter::exportReport(grid, terrain, meta, directory.path().toStdString()));
+}
+
+// A procedural source's height control writes metres above ground into
+// position.y. heightAglM stays at the struct default, because that field is
+// only refreshed for a source that has an authoritative geographic position.
+void testProceduralSourceExportsEditedHeight() {
+    TerrainModel terrain;
+    terrain.width = 5;
+    terrain.height = 5;
+    terrain.setCellSpacing(25.0f, 25.0f);
+    terrain.heights.assign(25, 100.0f);
+    CHECK(!terrain.hasGeoReference());
+
+    Antenna edited;
+    edited.frequencyMHz = 150.0f;
+    edited.powerW = 5.0f;
+    edited.position = {20.0f, 110.0f, 30.0f};
+    CHECK(!edited.hasGeoPosition);
+    CHECK_NEAR(edited.heightAglM, 10.0f, 1e-6);
+    const float ground = terrain.heightAtWorld(edited.position.x, edited.position.z);
+    CHECK_NEAR(ground, 100.0f, 1e-3);
+    edited.position.y = ground + 30.0f;
+
+    // A geographic source keeps the stored AGL even when world Y would imply
+    // a different height above this terrain.
+    Antenna geographic = edited;
+    geographic.hasGeoPosition = true;
+    geographic.latitudeDeg = 35.5;
+    geographic.longitudeDeg = -82.5;
+    geographic.heightAglM = 22.0f;
+    geographic.position.y = 0.0f;
+
+    const ExportMetadata meta = ExportMetadata::capture(
+        SimEngine::Mode::Planner, ReceiverSettings{}, {edited, geographic},
+        terrain, {});
+    CHECK(meta.sources.size() == 2);
+    CHECK_NEAR(meta.sources[0].heightAglM, 30.0f, 1e-3);
+    CHECK(!meta.sources[0].hasLatLon);
+    CHECK_NEAR(meta.sources[1].heightAglM, 22.0f, 1e-3);
+    CHECK(meta.sources[1].hasLatLon);
+
+    bool sawEdited = false;
+    bool sawGeographic = false;
+    for (const std::string& line : meta.csvCommentLines()) {
+        if (line.find("# source: Emitter 1,") == 0) {
+            CHECK(line.find("30.0 m AGL") != std::string::npos);
+            CHECK(line.find("10.0 m AGL") == std::string::npos);
+            sawEdited = true;
+        }
+        if (line.find("# source: Emitter 2,") == 0) {
+            CHECK(line.find("22.0 m AGL") != std::string::npos);
+            sawGeographic = true;
+        }
+    }
+    CHECK(sawEdited && sawGeographic);
+
+    FieldGrid grid;
+    grid.width = 1;
+    grid.height = 1;
+    grid.cellSize = 25.0f;
+    grid.dbm = {-70.0f};
+    grid.service = {1};
+    const std::string report = ExportReport::html(meta, grid, terrain);
+    CHECK(report.find("<td>30 m</td>") != std::string::npos);
+    CHECK(report.find("<td>22 m</td>") != std::string::npos);
+    CHECK(report.find("<td>10 m</td>") == std::string::npos);
+}
+
+// The source power control accepts 0.001 W. One-decimal formatting turns
+// those transmitters into 0.0 W in the CSV, the PNG/GeoTIFF paragraph, and
+// the planning report.
+void testLowTransmitPowerIsPreserved() {
+    Antenna milliwatts;
+    milliwatts.powerW = 0.01f;
+    milliwatts.frequencyMHz = 433.0f;
+    Antenna smaller;
+    smaller.powerW = 0.001f;
+    smaller.frequencyMHz = 446.0f;
+    smaller.isJammer = true;
+
+    TerrainModel terrain;
+    terrain.width = 3;
+    terrain.height = 3;
+    terrain.setCellSpacing(10.0f, 10.0f);
+    terrain.heights.assign(9, 0.0f);
+
+    const ExportMetadata meta = ExportMetadata::capture(
+        SimEngine::Mode::Preview, ReceiverSettings{}, {milliwatts, smaller},
+        terrain, {});
+    const std::string description = meta.humanDescription();
+    CHECK(description.find("0.01 W") != std::string::npos);
+    CHECK(description.find("0.001 W") != std::string::npos);
+    CHECK(description.find("0.0 W") == std::string::npos);
+
+    bool sawEmitter = false;
+    bool sawJammer = false;
+    for (const std::string& line : meta.csvCommentLines()) {
+        if (line.find("# source: Emitter 1,") == 0) {
+            CHECK(line.find(",0.01 W,") != std::string::npos);
+            CHECK(line.find(",0.0 W,") == std::string::npos);
+            sawEmitter = true;
+        }
+        if (line.find("# source: Jammer 1,") == 0) {
+            CHECK(line.find(",0.001 W,") != std::string::npos);
+            CHECK(line.find(",0.0 W,") == std::string::npos);
+            sawJammer = true;
+        }
+    }
+    CHECK(sawEmitter && sawJammer);
+
+    FieldGrid grid;
+    grid.width = 1;
+    grid.height = 1;
+    grid.cellSize = 10.0f;
+    grid.dbm = {-90.0f};
+    grid.service = {1};
+    const std::string report = ExportReport::html(meta, grid, terrain);
+    CHECK(report.find("<td>0.01 W</td>") != std::string::npos);
+    CHECK(report.find("<td>0.001 W</td>") != std::string::npos);
+    CHECK(report.find("0.0 W") == std::string::npos);
+}
+
 void testMgrsDialogInput() {
     LocationDialog dialog(0.0, 0.0, 10.0);
     auto* format = dialog.findChild<QComboBox*>("CoordinateFormatCombo");
@@ -1201,6 +1452,9 @@ int main(int argc, char** argv) {
     testCalibrationPanelStatesAndSignals();
     testCsvUsesClampedEdgeCellCenter();
     testGeoTiffExportPlacesEachCell();
+    testExportMetadataAndReport();
+    testProceduralSourceExportsEditedHeight();
+    testLowTransmitPowerIsPreserved();
     testMgrsDialogInput();
     testDebouncedCustomGeocoderSuggestions();
     testRuntimeAssetsIgnoreLaunchDirectory();

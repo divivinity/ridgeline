@@ -294,6 +294,8 @@ add_executable(ridgeline_ui_interaction_tests
     src/data/AntennaLibrary.cpp
     src/data/AntennaPatternIO.cpp
     src/data/Exporter.cpp
+    src/data/ExportMetadata.cpp
+    src/data/ExportReport.cpp
     src/data/CoverageGeoTiff.cpp
     src/data/RasterTiff.cpp)
 target_include_directories(ridgeline_ui_interaction_tests PRIVATE src)
@@ -312,7 +314,7 @@ endif()
 if(GDAL_FOUND)
     add_executable(ridgeline_geotiff_tests
         tests/test_geotiff.cpp src/sim/TerrainModel.cpp src/data/TerrainLoader.cpp
-        src/data/CoverageGeoTiff.cpp)
+        src/data/CoverageGeoTiff.cpp src/data/ExportMetadata.cpp)
     target_include_directories(ridgeline_geotiff_tests PRIVATE src ${GDAL_INCLUDE_DIRS})
     target_compile_definitions(ridgeline_geotiff_tests PRIVATE HAVE_GDAL)
     target_link_libraries(ridgeline_geotiff_tests
