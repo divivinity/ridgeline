@@ -33,6 +33,18 @@ std::string formatScalar(double value) {
     return out.str();
 }
 
+// Same power rule as ExportMetadata.cpp: one decimal place would publish
+// 0.01 W and 0.001 W as zero.
+std::string formatPowerW(double value) {
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    if (std::isfinite(value) && std::fabs(value - std::round(value)) < 1e-4)
+        out << static_cast<long long>(std::round(value));
+    else
+        out << std::defaultfloat << std::setprecision(6) << value;
+    return out.str();
+}
+
 std::string formatLatLon(double value) {
     std::ostringstream out;
     out.imbue(std::locale::classic());
@@ -156,7 +168,7 @@ std::string html(const ExportMetadata& metadata, const FieldGrid& grid,
             cell(html, source.label);
             cell(html, source.jammer ? "jammer" : "emitter");
             cell(html, formatScalar(source.frequencyMHz) + " MHz");
-            cell(html, formatScalar(source.powerW) + " W");
+            cell(html, formatPowerW(source.powerW) + " W");
             cell(html, formatScalar(source.gainDbi) + " dBi");
             cell(html, source.antennaType);
             cell(html, formatScalar(source.heightAglM) + " m");

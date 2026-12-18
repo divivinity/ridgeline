@@ -1078,6 +1078,126 @@ void testExportMetadataAndReport() {
     CHECK(!Exporter::exportReport(grid, terrain, meta, directory.path().toStdString()));
 }
 
+// A procedural source's height control writes metres above ground into
+// position.y. heightAglM stays at the struct default, because that field is
+// only refreshed for a source that has an authoritative geographic position.
+void testProceduralSourceExportsEditedHeight() {
+    TerrainModel terrain;
+    terrain.width = 5;
+    terrain.height = 5;
+    terrain.setCellSpacing(25.0f, 25.0f);
+    terrain.heights.assign(25, 100.0f);
+    CHECK(!terrain.hasGeoReference());
+
+    Antenna edited;
+    edited.frequencyMHz = 150.0f;
+    edited.powerW = 5.0f;
+    edited.position = {20.0f, 110.0f, 30.0f};
+    CHECK(!edited.hasGeoPosition);
+    CHECK_NEAR(edited.heightAglM, 10.0f, 1e-6);
+    const float ground = terrain.heightAtWorld(edited.position.x, edited.position.z);
+    CHECK_NEAR(ground, 100.0f, 1e-3);
+    edited.position.y = ground + 30.0f;
+
+    // A geographic source keeps the stored AGL even when world Y would imply
+    // a different height above this terrain.
+    Antenna geographic = edited;
+    geographic.hasGeoPosition = true;
+    geographic.latitudeDeg = 35.5;
+    geographic.longitudeDeg = -82.5;
+    geographic.heightAglM = 22.0f;
+    geographic.position.y = 0.0f;
+
+    const ExportMetadata meta = ExportMetadata::capture(
+        SimEngine::Mode::Planner, ReceiverSettings{}, {edited, geographic},
+        terrain, {});
+    CHECK(meta.sources.size() == 2);
+    CHECK_NEAR(meta.sources[0].heightAglM, 30.0f, 1e-3);
+    CHECK(!meta.sources[0].hasLatLon);
+    CHECK_NEAR(meta.sources[1].heightAglM, 22.0f, 1e-3);
+    CHECK(meta.sources[1].hasLatLon);
+
+    bool sawEdited = false;
+    bool sawGeographic = false;
+    for (const std::string& line : meta.csvCommentLines()) {
+        if (line.find("# source: Emitter 1,") == 0) {
+            CHECK(line.find("30.0 m AGL") != std::string::npos);
+            CHECK(line.find("10.0 m AGL") == std::string::npos);
+            sawEdited = true;
+        }
+        if (line.find("# source: Emitter 2,") == 0) {
+            CHECK(line.find("22.0 m AGL") != std::string::npos);
+            sawGeographic = true;
+        }
+    }
+    CHECK(sawEdited && sawGeographic);
+
+    FieldGrid grid;
+    grid.width = 1;
+    grid.height = 1;
+    grid.cellSize = 25.0f;
+    grid.dbm = {-70.0f};
+    grid.service = {1};
+    const std::string report = ExportReport::html(meta, grid, terrain);
+    CHECK(report.find("<td>30 m</td>") != std::string::npos);
+    CHECK(report.find("<td>22 m</td>") != std::string::npos);
+    CHECK(report.find("<td>10 m</td>") == std::string::npos);
+}
+
+// The source power control accepts 0.001 W. One-decimal formatting turns
+// those transmitters into 0.0 W in the CSV, the PNG/GeoTIFF paragraph, and
+// the planning report.
+void testLowTransmitPowerIsPreserved() {
+    Antenna milliwatts;
+    milliwatts.powerW = 0.01f;
+    milliwatts.frequencyMHz = 433.0f;
+    Antenna smaller;
+    smaller.powerW = 0.001f;
+    smaller.frequencyMHz = 446.0f;
+    smaller.isJammer = true;
+
+    TerrainModel terrain;
+    terrain.width = 3;
+    terrain.height = 3;
+    terrain.setCellSpacing(10.0f, 10.0f);
+    terrain.heights.assign(9, 0.0f);
+
+    const ExportMetadata meta = ExportMetadata::capture(
+        SimEngine::Mode::Preview, ReceiverSettings{}, {milliwatts, smaller},
+        terrain, {});
+    const std::string description = meta.humanDescription();
+    CHECK(description.find("0.01 W") != std::string::npos);
+    CHECK(description.find("0.001 W") != std::string::npos);
+    CHECK(description.find("0.0 W") == std::string::npos);
+
+    bool sawEmitter = false;
+    bool sawJammer = false;
+    for (const std::string& line : meta.csvCommentLines()) {
+        if (line.find("# source: Emitter 1,") == 0) {
+            CHECK(line.find(",0.01 W,") != std::string::npos);
+            CHECK(line.find(",0.0 W,") == std::string::npos);
+            sawEmitter = true;
+        }
+        if (line.find("# source: Jammer 1,") == 0) {
+            CHECK(line.find(",0.001 W,") != std::string::npos);
+            CHECK(line.find(",0.0 W,") == std::string::npos);
+            sawJammer = true;
+        }
+    }
+    CHECK(sawEmitter && sawJammer);
+
+    FieldGrid grid;
+    grid.width = 1;
+    grid.height = 1;
+    grid.cellSize = 10.0f;
+    grid.dbm = {-90.0f};
+    grid.service = {1};
+    const std::string report = ExportReport::html(meta, grid, terrain);
+    CHECK(report.find("<td>0.01 W</td>") != std::string::npos);
+    CHECK(report.find("<td>0.001 W</td>") != std::string::npos);
+    CHECK(report.find("0.0 W") == std::string::npos);
+}
+
 void testMgrsDialogInput() {
     LocationDialog dialog(0.0, 0.0, 10.0);
     auto* format = dialog.findChild<QComboBox*>("CoordinateFormatCombo");
@@ -1333,6 +1453,8 @@ int main(int argc, char** argv) {
     testCsvUsesClampedEdgeCellCenter();
     testGeoTiffExportPlacesEachCell();
     testExportMetadataAndReport();
+    testProceduralSourceExportsEditedHeight();
+    testLowTransmitPowerIsPreserved();
     testMgrsDialogInput();
     testDebouncedCustomGeocoderSuggestions();
     testRuntimeAssetsIgnoreLaunchDirectory();

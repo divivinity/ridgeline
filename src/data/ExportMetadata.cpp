@@ -1,5 +1,6 @@
 #include "ExportMetadata.h"
 
+#include <algorithm>
 #include <cmath>
 #include <iomanip>
 #include <locale>
@@ -22,6 +23,29 @@ std::string formatScalar(double value) {
     else
         out << std::fixed << std::setprecision(1) << value;
     return out.str();
+}
+
+// One decimal place prints a real 0.01 W or 0.001 W transmitter as 0.0 W.
+// Six significant digits covers the source control and still prints a whole
+// number of watts as an integer. ExportReport.cpp keeps the same rule.
+std::string formatPowerW(double value) {
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    if (std::isfinite(value) && std::fabs(value - std::round(value)) < 1e-4)
+        out << static_cast<long long>(std::round(value));
+    else
+        out << std::defaultfloat << std::setprecision(6) << value;
+    return out.str();
+}
+
+// heightAglM is authoritative only for a source with a geographic position.
+// On local terrain a height edit updates position.y and leaves that field at
+// its default, so the exported height has to come from the world elevation.
+float exportedHeightAglM(const Antenna& antenna, const TerrainModel& terrain) {
+    if (antenna.hasGeoPosition)
+        return antenna.heightAglM;
+    const float ground = terrain.heightAtWorld(antenna.position.x, antenna.position.z);
+    return std::max(0.0f, antenna.position.y - ground);
 }
 
 std::string formatLatLon(double value) {
@@ -103,19 +127,16 @@ ExportMetadata ExportMetadata::capture(SimEngine::Mode mode,
         source.patternSource = sanitizeLine(antenna.patternSource);
         source.worldX = antenna.position.x;
         source.worldZ = antenna.position.z;
+        source.heightAglM = exportedHeightAglM(antenna, terrain);
         if (antenna.hasGeoPosition) {
-            source.heightAglM = antenna.heightAglM;
             source.hasLatLon = true;
             source.latitudeDeg = antenna.latitudeDeg;
             source.longitudeDeg = antenna.longitudeDeg;
-        } else {
-            source.heightAglM = antenna.heightAglM;
-            if (terrain.hasGeoReference()) {
-                const auto ll = terrain.worldToLatLon(antenna.position.x, antenna.position.z);
-                source.hasLatLon = true;
-                source.latitudeDeg = ll.latDeg;
-                source.longitudeDeg = ll.lonDeg;
-            }
+        } else if (terrain.hasGeoReference()) {
+            const auto ll = terrain.worldToLatLon(antenna.position.x, antenna.position.z);
+            source.hasLatLon = true;
+            source.latitudeDeg = ll.latDeg;
+            source.longitudeDeg = ll.lonDeg;
         }
         meta.sources.push_back(std::move(source));
     }
@@ -139,7 +160,7 @@ std::string ExportMetadata::humanDescription() const {
         const ExportSource& source = sources[i];
         out << (i == 0 ? " " : "; ") << source.label << " "
             << formatScalar(source.frequencyMHz) << " MHz "
-            << formatScalar(source.powerW) << " W at "
+            << formatPowerW(source.powerW) << " W at "
             << sourcePositionHuman(source);
     }
     return out.str();
@@ -165,7 +186,7 @@ std::vector<std::string> ExportMetadata::csvCommentLines() const {
         line << "# source: " << source.label << ','
              << (source.jammer ? "jammer" : "emitter") << ','
              << formatScalar(source.frequencyMHz) << " MHz,"
-             << formatScalar(source.powerW) << " W,"
+             << formatPowerW(source.powerW) << " W,"
              << std::fixed << std::setprecision(1) << source.gainDbi << " dBi,"
              << source.antennaType << ','
              << std::fixed << std::setprecision(1) << source.heightAglM << " m AGL,"
